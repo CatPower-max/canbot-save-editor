@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 CanBot
 'use strict';
+// No browser suggestions (autocomplete, autofill, autocorrect) in this page's fields: codes, IDs and settings are not
+// remembered or offered again. Sign-in forms (a form with a password field) are left alone.
+(()=>{const quiet=root=>{if(!root?.querySelectorAll)return;for(const el of root.querySelectorAll('input,textarea')){if(el.type==='password'||el.type==='hidden'||el.form?.querySelector('input[type=password]'))continue;el.setAttribute('autocomplete','off');el.setAttribute('autocorrect','off');el.setAttribute('autocapitalize','off');el.setAttribute('spellcheck','false');}};
+const start=()=>{quiet(document);new MutationObserver(list=>{for(const m of list)for(const n of m.addedNodes)if(n.nodeType===1)quiet(/^(INPUT|TEXTAREA)$/.test(n.tagName)?n.parentNode:n);}).observe(document.body,{childList:true,subtree:true});};
+if(document.body)start();else document.addEventListener('DOMContentLoaded',start);})();
 // canbot.dev/local: shows the member's local editor token status and issues or revokes a token (src/local-api.js).
 (function(){
   const $=id=>document.getElementById(id);
@@ -18,7 +23,7 @@
     $('revoke').hidden=!info;
   }
   async function start(){
-    try{const me=await call('GET','/api/me');csrf=me.csrf||'';}
+    try{const me=await call('GET','/api/me');csrf=me.csrf||'';if(me.localEditor===false){location.replace('/access/denied?editor=local');return;}}
     catch(e){if(e.status===401){$('signed-out').hidden=false;return;}error(e.message);return;}
     $('signed-in').hidden=false;
     try{show((await call('GET','/api/local/token')).token);}catch(e){error(e.message);}

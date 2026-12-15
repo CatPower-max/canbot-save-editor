@@ -6,7 +6,7 @@
 const story=require('./story'),maps=require('./maps'),expedition=require('./expedition'),extra=require('./extra');
 const items=require('./items'),settings=require('./settings'),misc=require('./misc'),collections=require('./collections'),talents=require('./talents');
 const e={versionText:gv=>{const s=String(gv).padStart(6,'0');return `${Number(s.slice(0,2))}.${Number(s.slice(2,4))}.${Number(s.slice(4,6))}`;}};
-const fail=(code,message)=>Object.assign(new Error(message),{code});
+const {fail}=require('./checks');
 const MAX={treasureLevel:9999,itfTimedScore:9999,stageClear:9999,platinumTickets:9};
 const ITEM_NAMES=['catfood','xp','normal_tickets','rare_tickets','platinum_tickets','legend_tickets','platinum_shards','np','leadership'];
 const INVENTORY_CATEGORY={catamins:6,catseyes:5,labyrinth_medals:11,treasure_chests:12,base_materials:7,battle_items:3};
@@ -16,7 +16,8 @@ function storyMeta(save,gd){
   const base=story.layout(save),{chapters}=misc.storyMetadata(save,gd);
   for(let id=0;id<base;id++){const [key,n]=id<3?['everyplay_mapname_J',id+1]:id<6?['everyplay_mapname_W',id-2]:['everyplay_mapname_P',id-5];names.push(loc.get(key).replace('%d',String(n)));}
   return {chapters:chapters.map(c=>{const raw=c.id<3?c.id:c.id+1,ob=d.outbreaks.find(p=>p[0]===raw);
-      return {id:c.id,group:story.chapterType(c.id),name:names[c.id],stages:c.stages,outbreakStages:ob?ob[1].map(p=>p[0]).sort((a,b)=>a-b):[]};}),
+      const tg=(()=>{try{return gd?.treasureGroups?.(save.cc,c.id)||null;}catch{return null;}})();
+      return {id:c.id,group:story.chapterType(c.id),name:names[c.id],stages:c.stages,outbreakStages:ob?ob[1].map(p=>p[0]).sort((a,b)=>a-b):[],...(tg?{treasureGroups:tg}:{})};}),
     treasureMax:3,treasureCustomMax:MAX.treasureLevel,scoreMax:MAX.itfTimedScore,clearMax:settings.cap(MAX.stageClear,15)};
 }
 function itemMeta(save){
@@ -69,14 +70,18 @@ const EXTRA_TEXT={
   rare_trade:{name:'Tickets to prepare for trade',nameKo:'교환할 레어 티켓 수량',note:'Prepares trade progress and one special-skill storage slot. Tickets are obtained by trading in game; the ticket balance is not changed here.',noteKo:'특수 능력 저장고에 교환에 필요한 항목을 준비합니다. 레어 티켓은 게임에서 교환을 완료해야 받을 수 있습니다.'},
   hundred_million:{name:'100 Million Tickets',nameKo:'1억 다운로드 기념 티켓 수량',note:'This is the legacy 100-million-download ticket field; availability depends on the game event.',noteKo:'1억 다운로드 기념 티켓 수량을 바꿉니다. 게임 내 사용 가능 여부는 이벤트에 따라 달라집니다.'},
   slots:{name:'Unlocked Lineups',nameKo:'해금된 편성 슬롯 수'},
-  aku:{names:[['First stages to clear','처음부터 클리어 처리할 스테이지 수'],['Clear count','스테이지별 클리어 횟수']],note:'Applies the count to the first N Aku stages and resets every later stage to zero, matching the original progress editor.',noteKo:'처음부터 지정한 수만큼의 마계편 스테이지에 클리어 횟수를 적용합니다. 이후 스테이지의 클리어 횟수는 0이 됩니다.'},
+  aku:{names:[['First stages to clear','처음부터 클리어 처리할 스테이지 수'],['Clear count','스테이지별 클리어 횟수']],note:'Applies the clear count to every Aku stage up to the chosen one and resets every later stage to zero.',noteKo:'처음부터 고른 스테이지까지 클리어 횟수를 적용합니다. 이후 스테이지의 클리어 횟수는 0이 됩니다.'},
   gold_add:{name:'Officer ID (0 = random)',nameKo:'회원 번호 (0이면 자동 생성)',note:'Applies the upstream Gold Pass state with a 30-day term and renewal. Resets its claimed rewards and login bonus counter.',noteKo:'30일 골드 회원 상태를 등록합니다. 수령한 회원 보상 기록과 로그인 보너스 횟수를 초기화합니다.'},
   gold_remove:{note:'Removes Gold Pass state and resets its claimed rewards and login bonus counter.',noteKo:'골드 회원 상태를 해제하고 수령한 회원 보상 기록과 로그인 보너스 횟수를 초기화합니다.'},
 };
-function extraMeta(save,op){
+function extraMeta(save,op,gd){
   const base=extra.metadata(save,op),t=EXTRA_TEXT[op];
   const fields=base.fields.map((f,i)=>({id:f.id,name:t.names?t.names[i][0]:t.name,nameKo:t.names?t.names[i][1]:t.nameKo,max:f.max}));
   if(op==='slots')fields[0].value=save.data.unlockedLineups;
+  // 마계편: stage names for the progress picker (only when the game data names every stage), and where the save stands.
+  if(op==='aku'){const st=save.data.aku.clears[0][0],cleared=st.findIndex(v=>!(Number(v)>0)),names=(()=>{try{return gd?.akuStageNames?.(save.cc)||null;}catch{return null;}})();
+    fields[0].value=cleared<0?st.length:cleared;fields[1].value=Number(st[0])>0?Math.min(Number(st[0]),fields[1].max):1;
+    if(names&&names.length>=st.length)fields[0].labels=names.slice(0,st.length);}
   return {fields,...(t.note?{note:t.note,noteKo:t.noteKo}:{})};
 }
 function mapMeta(save,gd,category){return maps.metadata(save,gd,category,{display:true});}
@@ -136,13 +141,10 @@ function collectionMeta(save,gd,kind){
 
 function catLevelMeta(save,gd,ids){
   if(!Array.isArray(ids)||!ids.length)throw fail('INVALID_INPUT','Select cats first.');
-  const rows=gd.unitBuy(),entries=[];
-  for(const id of [...new Set(ids)]){
-    if(typeof id!=='number'||!Number.isSafeInteger(id)||id<0||id>=save.data.catsUnlocked.length)throw fail('INVALID_INPUT',`Cat ID ${id} was not found.`);
-    const r=rows?.[id];if(!r)throw fail('CAT_LEVEL_METADATA','Level data is unavailable.');
-    entries.push({baseMax:r.maxCatseye,plusMax:r.maxPlus});
-  }
-  return {baseMax:Math.min(...entries.map(e=>e.baseMax)),plusMax:Math.min(...entries.map(e=>e.plusMax))};
+  const rows=gd.unitBuy(),list=[...new Set(ids)];
+  for(const id of list)if(typeof id!=='number'||!Number.isSafeInteger(id)||id<0||id>=save.data.catsUnlocked.length)throw fail('INVALID_INPUT',`Cat ID ${id} was not found.`);
+  const limits=require('./levels').levelLimits(rows,list);if(!limits)throw fail('CAT_LEVEL_METADATA','Level data is unavailable.');
+  return limits;
 }
 function talentMeta(save,gd,ids){
   const versions={saveGameVersion:e.versionText(save.gameVersion),catalogGameVersion:gd.version()};
@@ -205,7 +207,7 @@ function handle(save,gd,request){
     if(a==='expedition_metadata')return {success:true,...expeditionMeta(save,gd)};
     if(a==='shrine_metadata')return {success:true,...shrineMeta(save,gd)};
     if(a==='map_metadata')return {success:true,...mapMeta(save,gd,request.category)};
-    if(a==='extra_metadata'){try{return {success:true,...extraMeta(save,request.operation)};}catch(err){if(/^(EXTRA_|LINEUP_|AKU_)/.test(err.code||''))return {success:false,errorCode:err.code};throw err;}}
+    if(a==='extra_metadata'){try{return {success:true,...extraMeta(save,request.operation,gd)};}catch(err){if(/^(EXTRA_|LINEUP_|AKU_)/.test(err.code||''))return {success:false,errorCode:err.code};throw err;}}
     if(a==='collection_metadata'){try{return {success:true,...collectionMeta(save,gd,request.collection)};}catch(err){if(/^(COLLECTION_UNSUPPORTED_VERSION|EVENT_TICKET_)/.test(err.code||''))return {success:false,errorCode:err.code};throw err;}}
     if(a==='cat_level_metadata'){
       try{return {success:true,...catLevelMeta(save,gd,request.catIds)};}

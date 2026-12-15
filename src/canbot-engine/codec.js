@@ -24,7 +24,21 @@ const dict=(k,v,count)=>list(pair(k,v),count);
 // conditions can look at fields read earlier in the same struct.
 function struct(fields){
   return {fields:fields.map(f=>f.when?f.field:f),
-    read(r,ctx){const o={};for(const f of fields){if(f.when){if(!f.when(ctx,o))continue;o[f.field[0]]=f.field[1].read(r,ctx,o);}else o[f[0]]=f[1].read(r,ctx,o);}return o;},
+    read(r,ctx){
+      const result={};
+      for(const field of fields){
+        if(field.when&&!field.when(ctx,result))continue;
+        const [name,codec]=field.when?field.field:field;
+        try{result[name]=codec.read(r,ctx,result);}
+        catch(error){
+          if(error instanceof Error&&Number.isInteger(error.offset)){
+            error.saveField=error.saveField?`${name}.${error.saveField}`:name;
+          }
+          throw error;
+        }
+      }
+      return result;
+    },
     write(w,o,ctx){for(const f of fields){if(f.when){if(!f.when(ctx,o))continue;f.field[1].write(w,o[f.field[0]],ctx,o);}else f[1].write(w,o[f[0]],ctx,o);}},
   };
 }

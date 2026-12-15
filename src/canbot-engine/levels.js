@@ -63,7 +63,9 @@ function climber(save,gd,id){
     return true;
   }
   return {
-    unit,
+    unit,strict,
+    // Whether one more level-up would be taken (read only).
+    canClimb(){return Boolean(unit)&&nextStep(up.base+1,Math.min(unit.originalMax[0]+bonus,unit.maxCatseye))!==null;},
     climbAll(){while(step());},
     climb(n){for(let i=0;i<n&&step();i++);},
     reset(){up.base=0;setAt(save.data.catsCatseyesUsed,id,0);},
@@ -99,28 +101,57 @@ function upgradeBy(save,gd,ids,amount){
   if(!Number.isSafeInteger(amount)||amount<=0)throw fail('INVALID_INPUT','amount must be greater than 0.');
   keepCapRecords(save,gd,ids,()=>climbers(save,gd,ids).forEach(c=>c.climb(amount)));
 }
-function setLevel(save,gd,ids,base,plus){
+// The level range a set-level edit on these cats may ask for: the highest maximum among them, since each cat stops at
+// its own maximum (setLevel). The lowest maximum held every selected cat at 1+0 when one of them could not level up
+// (GUI select-all, 2026-12-05). Used by the level metadata, so the range offered and the level applied agree.
+function levelLimits(rows,ids){
+  const entries=ids.map(id=>rows?.[id]);
+  if(!entries.length||entries.some(r=>!r))return null;
+  return {baseMax:Math.max(...entries.map(r=>r.maxCatseye)),plusMax:Math.max(...entries.map(r=>r.maxPlus))};
+}
+// Sets each cat to base+plus (up or down), stopping at its own maximum. keepPlus (GUI selections with the plus left
+// empty): each cat keeps its own plus. A cat the account cannot take all the way (rank-reward cap, strict upgrade
+// rules) goes as far as it can; it is only put back when that would be below where it was.
+// Same rules as bcsfe_handler.py. It fails only when no selected cat ends up where it was asked to.
+function setLevel(save,gd,ids,base,plus,{keepPlus=false}={}){
   keepCapRecords(save,gd,ids,()=>{
     const cs=climbers(save,gd,ids,{requireAll:true});
     if(!Number.isSafeInteger(base)||!Number.isSafeInteger(plus))throw fail('INVALID_INPUT','base and plus must be integers.');
     if(base<1)throw fail('INVALID_INPUT','Base level must be at least 1.');
-    for(const c of cs)if(base>c.maxBase()||plus>c.maxPlus())throw fail('CAT_LEVEL_LIMIT','Level is above the limit.');
+    if(base>Math.max(...cs.map(c=>c.maxBase()))||plus>Math.max(...cs.map(c=>c.maxPlus())))throw fail('CAT_LEVEL_LIMIT','Level is above the limit.');
+    let changed=0;
     cs.forEach((c,i)=>{
-      c.reset();c.climb(base-1);c.setPlus(plus);
-      const up=save.data.catsUpgrade[ids[i]];if(up.base!==base-1||up.plus!==plus)throw fail('CAT_LEVEL_UNREACHABLE','That level cannot be reached.');
+      const up=save.data.catsUpgrade[ids[i]],eyes=save.data.catsCatseyesUsed,original={base:up.base,plus:up.plus,eyes:Array.isArray(eyes)?eyes[ids[i]]:undefined};
+      const b=Math.min(base,c.maxBase()),p=keepPlus?original.plus:Math.min(plus,c.maxPlus());
+      if(b===original.base+1&&p===original.plus){changed++;return;} // already there: left untouched
+      if(b!==original.base+1){c.reset();c.climb(b-1);}
+      c.setPlus(p);
+      // Held below where it was: put it back (a hold never lowers a cat).
+      if(up.base<b-1&&up.base<original.base){up.base=original.base;up.plus=original.plus;if(original.eyes!==undefined)setAt(eyes,ids[i],original.eyes);}
+      else changed++;
     });
+    if(!changed)throw fail('CAT_LEVEL_UNREACHABLE','That level cannot be reached.');
   });
 }
 // Max base and plus: every cat must have catalog limits; each climbs as far as it can and takes the catalog plus, and
-// the result must be the catalog maximum.
+// the result must be the catalog maximum. Under strict upgrade "max" is as far as the SAVE's progress allows: plus up
+// to the unit's original plus maximum and the claimed rank-reward bonus, and a cat may stop below the catalog maximum
+// when no further level-up is possible. Returns those cats as [id, level, max].
 function maxBasePlus(save,gd,ids){
-  keepCapRecords(save,gd,ids,()=>{
+  return keepCapRecords(save,gd,ids,()=>{
     const rows=gd.unitBuy();if(!rows)throw unavailable();
     const expected=ids.map(id=>{const row=rows[id];if(!row)throw unavailable();if(row.maxCatseye<1||row.maxPlus<0)throw fail('CAT_LEVEL_UNSUPPORTED','Unsupported level data.');return [row.maxCatseye-1,row.maxPlus];});
     const cs=ids.map(id=>climber(save,gd,id));
-    cs.forEach((c,i)=>{c.climbAll();c.setPlus(expected[i][1]);});
-    cs.forEach((c,i)=>{const up=save.data.catsUpgrade[ids[i]];if(up.base!==expected[i][0]||up.plus!==expected[i][1])throw fail('CAT_LEVEL_BACKEND_FAILURE','Level did not reach the maximum.');});
+    const plusTarget=cs.map((c,i)=>{const max=expected[i][1];if(!c.strict)return max;const row=rows[ids[i]],up=save.data.catsUpgrade[ids[i]],record=save.data.catsMaxUpgrade[ids[i]];
+      const cap=Number.isSafeInteger(row.originalMax?.[1])&&Number.isSafeInteger(record?.plus)?row.originalMax[1]+record.plus:max;return Math.max(Math.min(max,cap),Math.min(up.plus,max));});
+    cs.forEach((c,i)=>{c.climbAll();c.setPlus(plusTarget[i]);});
+    const held=[];
+    cs.forEach((c,i)=>{const up=save.data.catsUpgrade[ids[i]];if(up.plus!==plusTarget[i])throw fail('CAT_LEVEL_BACKEND_FAILURE','Level did not reach the maximum.');
+      if(up.base===expected[i][0])return;
+      if(!c.strict||up.base>expected[i][0]||c.canClimb())throw fail('CAT_LEVEL_BACKEND_FAILURE','Level did not reach the maximum.');
+      held.push([ids[i],up.base+1,expected[i][0]+1]);});
+    return held;
   });
 }
 
-module.exports={maxUpgrade,upgradeBy,setLevel,maxBasePlus,climber};
+module.exports={maxUpgrade,upgradeBy,setLevel,levelLimits,maxBasePlus,climber};

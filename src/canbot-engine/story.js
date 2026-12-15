@@ -4,11 +4,11 @@
 // Story, treasure, outbreak and other single-area edits. Main story:
 // 10 chapter slots of 51 stages, slot 3 unused; the 9 real chapters have 48 playable stages. Treasures are stored in
 // a different stage order (convert below).
-const fail=(code,message)=>Object.assign(new Error(message),{code});
+const {fail,integer}=require('./checks');
 const LIMIT={stageClear:9999,treasure:9999,timedScore:9999,catamins:9999,catseyes:9999,labyrinth_medals:9999,treasure_chests:9999,base_materials:9999,battle_items:9999,catfruit_old:128,catfruit_new:998};
 const FPS=30;
 
-function integer(v,max,name='Value'){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<0||v>max)throw fail('INVALID_INPUT',`${name} must be an integer between 0 and ${max}.`);return v;}
+
 const rawChapter=cid=>cid<3?cid:cid+1;
 const chapterType=index=>index<3?0:index<6?1:2;
 const treasureIndex=i=>i===46||i===47?i:45-i;

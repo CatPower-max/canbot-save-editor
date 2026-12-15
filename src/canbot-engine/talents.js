@@ -35,13 +35,15 @@ function classify(td,save,id){
   return [outcome(id,talents,missing.length?VALID_SUBSET:FULL_MATCH,null,ids.length,catalog.length,missing),levels];
 }
 
-// composite: Max Account (cats without talents and NO_BLOCK cats are skipped). INVALID always stops.
+// composite: Max Account (cats without talents and NO_BLOCK cats are skipped). An INVALID cat stops a named-cat edit;
+// in Max Account it is left untouched and reported (owner decision 2026-11-17, as for reviewed named-cat edits), unless
+// no cat with talents could be verified at all.
 function maxTalents(save,gd,ids,{composite=false}={}){
   const td=gd.talentData(save.cc);if(!td)throw fail('CAT_TALENT_METADATA_UNAVAILABLE','METADATA_READ');
   const members=[],targets=new Map();
   for(const id of ids){const [m,levels]=classify(td,save,id);members.push(m);if(levels)targets.set(id,levels);}
-  let blocking=members.filter(m=>m.talentStatus===INVALID||(m.talentStatus===NO_TALENTS&&!composite));
-  const selected=ids.filter(id=>targets.has(id)),skipped=members.filter(m=>m.talentStatus===NO_BLOCK);
+  const selected=ids.filter(id=>targets.has(id)),skipped=members.filter(m=>m.talentStatus===NO_BLOCK),invalid=members.filter(m=>m.talentStatus===INVALID);
+  let blocking=members.filter(m=>(m.talentStatus===INVALID&&(!composite||!selected.length))||(m.talentStatus===NO_TALENTS&&!composite));
   if(!blocking.length&&!selected.length&&skipped.length&&!composite)blocking=skipped;
   if(blocking.length)throw fail(blocking[0].reason,'TARGET_CHECK');
   const result=members.filter(m=>m.talentStatus!==NO_TALENTS);

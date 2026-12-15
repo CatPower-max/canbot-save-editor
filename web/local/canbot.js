@@ -15,7 +15,7 @@ const items=require('./items'),cats=require('./cats'),levels=require('./levels')
 const maps=require('./maps'),expedition=require('./expedition'),collections=require('./collections'),extra=require('./extra');
 const {maxAccount,maxResources}=require('./maxaccount');
 const misc=require('./misc'),settingsModule=require('./settings');
-const fail=(code,message)=>Object.assign(new Error(message),{code});
+const {fail}=require('./checks');
 const MANAGED=Object.keys(items.MANAGED);
 const BROAD=new Set(['max_account','max_all']);
 const SUPPORTED_TYPES=new Set(['item','cat','max_all','max_account','story_clear','treasures','timed_scores','outbreaks','playtime','inventory','gacha_seed','special_skills','map','map_batch','expedition','collection','extra','clear_to_japan','simple','score']);
@@ -47,8 +47,8 @@ function applyOne(save,gd,edit,opts){
     const ids=catIds(edit),op=edit.operation;
     if(op==='storage_add')return misc.storageAdd(save,ids,edit.amount);
     if(op==='max_talents')return talents.maxTalents(save,gd,ids);
-    if(op==='max_base_plus'){levels.maxBasePlus(save,gd,ids);d.rankUpSaleValue=0x7fffffff;return;}
-    if(op==='set_level'){levels.setLevel(save,gd,ids,edit.base,edit.plus);d.rankUpSaleValue=0x7fffffff;return;}
+    if(op==='max_base_plus'){const held=levels.maxBasePlus(save,gd,ids);d.rankUpSaleValue=0x7fffffff;return {levelHeld:held};}
+    if(op==='set_level'){levels.setLevel(save,gd,ids,edit.base,edit.plus,{keepPlus:edit.keepPlus===true});d.rankUpSaleValue=0x7fffffff;return;}
     if(op==='max_upgrade'){levels.maxUpgrade(save,gd,ids);d.rankUpSaleValue=0x7fffffff;return;}
     if(op==='upgrade_by'){levels.upgradeBy(save,gd,ids,edit.amount);d.rankUpSaleValue=0x7fffffff;return;}
     return cats.applyCatOperation(save,gd,op,ids);
@@ -174,7 +174,7 @@ module.exports={SaveReader,SaveWriter,SaveDouble,SaveVarint,SaveString};
 // Cat edits on a parsed SAVE, under the session settings (settings.js: reset cat data on removal, set the current
 // form, unlock a cat when it is edited). Cats are addressed by id; the
 // per-cat columns of the SAVE are indexed by the cat's position (= its id).
-const fail=(code,message)=>Object.assign(new Error(message),{code});
+const {fail}=require('./checks');
 
 function catIndex(save,id){if(!Number.isSafeInteger(id)||id<0||id>=save.data.catsUnlocked.length)throw fail('INVALID_INPUT',`Cat ID ${id} was not found.`);return id;}
 const setAt=(list,i,v)=>{if(Array.isArray(list)&&i>=0&&i<list.length)list[i]=v;};
@@ -206,6 +206,9 @@ function remove(save,gd,id){
   setDrops(save,gd,id,0);
 }
 const cfg=()=>require('./settings').get();
+// Hidden in every region's cat guide but kept on purpose (owner, 2026-12-11): 673 is neither refused nor cleaned up.
+const KEEP_HIDDEN=new Set([673]);
+const shownCats=book=>new Set([...book.filter(c=>c.displayed).map(c=>c.catId),...KEEP_HIDDEN]);
 const editUnlock=(save,gd,id)=>{if(cfg().unlockOnEdit)unlock(save,gd,id);};
 function setForm(save,gd,id,form){editUnlock(save,gd,id);const i=catIndex(save,id);save.data.catsUnlockedForms[i]=form+1;if(cfg().setCurrentForms)save.data.catsForm[i]=form;}
 function unlockFourth(save,gd,id){const i=catIndex(save,id);if(cfg().setCurrentForms)save.data.catsForm[i]=3;save.data.catsUnlockedForms[i]=3;editUnlock(save,gd,id);setAt(save.data.catsFourthForm,i,2);}
@@ -236,6 +239,10 @@ function applyCatOperation(save,gd,operation,ids){
   if(!OPERATIONS.includes(operation))throw fail('INVALID_INPUT',`Unsupported cat operation: ${operation}`);
   const unique=[...new Set(ids)];if(!unique.length)throw fail('INVALID_INPUT','catIds must contain at least one Cat ID.');
   unique.forEach(id=>catIndex(save,id));
+  // Cats the game's cat guide does not list (unreleased in this region, dummy slots) are never added: the game shows
+  // them as blank slots, for example in the combo catalog. Removing them still works.
+  if(operation==='unlock'||operation==='cat_guide'){const book=gd.pictureBook();if(book){const shown=shownCats(book),ok=unique.filter(id=>shown.has(id));
+    if(!ok.length)throw fail('CAT_NOT_OBTAINABLE','None of the selected cats can be obtained in this game version.');unique.splice(0,unique.length,...ok);}}
   if(operation==='true_form'||operation==='fourth_form'){
     const book=gd.pictureBook(),minimum=operation==='true_form'?3:4;
     const ok=unique.filter(id=>(book?.find(c=>c.catId===id)?.totalForms??0)>=minimum);
@@ -256,7 +263,23 @@ function applyCatOperation(save,gd,operation,ids){
   setRankUpSale(save);
 }
 
-module.exports={applyCatOperation,OPERATIONS,unlock,editUnlock,remove,forms,catGuide};
+// Cats in the SAVE that the cat guide does not list (unreleased in this region, dummy slots): removed, with their
+// forms and levels. Returns how many were removed; 0 when the guide data is missing.
+function removeHidden(save,gd){const book=gd.pictureBook();if(!book)return 0;const shown=shownCats(book);let n=0;
+  save.data.catsUnlocked.forEach((v,id)=>{if(v&&!shown.has(id)){remove(save,gd,id);n++;}});return n;}
+
+module.exports={KEEP_HIDDEN,removeHidden,applyCatOperation,OPERATIONS,unlock,editUnlock,remove,forms,catGuide};
+
+},
+"src/canbot-engine/checks.js":function(module,exports,require){
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 CanBot
+'use strict';
+// Shared input checks for the SAVE edit modules: the coded error every module throws, and the 0..max integer check
+// (both were copied into each module before).
+const fail=(code,message)=>Object.assign(new Error(message),{code});
+function integer(v,max,name='Value'){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<0||v>max)throw fail('INVALID_INPUT',`${name} must be an integer between 0 and ${max}.`);return v;}
+module.exports={fail,integer};
 
 },
 "src/canbot-engine/codec.js":function(module,exports,require){
@@ -286,7 +309,21 @@ const dict=(k,v,count)=>list(pair(k,v),count);
 // conditions can look at fields read earlier in the same struct.
 function struct(fields){
   return {fields:fields.map(f=>f.when?f.field:f),
-    read(r,ctx){const o={};for(const f of fields){if(f.when){if(!f.when(ctx,o))continue;o[f.field[0]]=f.field[1].read(r,ctx,o);}else o[f[0]]=f[1].read(r,ctx,o);}return o;},
+    read(r,ctx){
+      const result={};
+      for(const field of fields){
+        if(field.when&&!field.when(ctx,result))continue;
+        const [name,codec]=field.when?field.field:field;
+        try{result[name]=codec.read(r,ctx,result);}
+        catch(error){
+          if(error instanceof Error&&Number.isInteger(error.offset)){
+            error.saveField=error.saveField?`${name}.${error.saveField}`:name;
+          }
+          throw error;
+        }
+      }
+      return result;
+    },
     write(w,o,ctx){for(const f of fields){if(f.when){if(!f.when(ctx,o))continue;f.field[1].write(w,o[f.field[0]],ctx,o);}else f[1].write(w,o[f[0]],ctx,o);}},
   };
 }
@@ -304,8 +341,8 @@ module.exports={T,list,pair,dict,struct,when,rest};
 // Searchable collections (skills, Enigma stages, endless items, storage, rank rewards, enemy guide, medals, missions,
 // talent orbs, scheme items, event tickets): what each offers (catalog) and the edit (apply).
 const {SaveDouble}=require('./binary');
-const fail=(code,message)=>Object.assign(new Error(message),{code});
-function integer(v,max,name='Value'){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<0||v>max)throw fail('INVALID_INPUT',`${name} must be an integer between 0 and ${max}.`);return v;}
+const {fail,integer}=require('./checks');
+
 const MAX={talentOrbs:998,eventTickets:9999};
 const CATEGORY={eventTickets:1,skills:2,battleItems:3,lucky1:8,lucky2:10};
 
@@ -351,7 +388,8 @@ function catalog(save,gd,kind){
     const entries=items.slice(0,count).map((it,i)=>({id:i,baseMax:abilities[i].maxBase,plusMax:abilities[i].maxPlus}));
     return {entries};
   }
-  if(kind==='enigma'){const m=gd.mapNames(save.cc,'H',25000);if(!m)throw unavailable();return {entries:[...m.names.keys()].sort((a,b)=>a-b).map(id=>({id})),actions:['append','replace']};}
+  // current: stages already in the SAVE, so the editor can stop an Add that would pass the 127-stage limit early.
+  if(kind==='enigma'){const m=gd.mapNames(save.cc,'H',25000);if(!m)throw unavailable();return {entries:[...m.names.keys()].sort((a,b)=>a-b).map(id=>({id})),actions:['append','replace'],current:save.data.enigma.stages.items.length,limit:127};}
   if(kind==='endless'){
     if(save.gameVersion<100300)throw fail('COLLECTION_UNSUPPORTED_VERSION','Not stored by this game version.');
     const names=gd.gatyaItemNames(save.cc),items=gd.gatyaByCategory(CATEGORY.battleItems),n=d.battleItems.length;
@@ -612,8 +650,8 @@ module.exports={set,diff,codecAt,IDENTITY,STRUCTURAL};
 'use strict';
 // Gamatoto, Cat Shrine and Ototo edits.
 const {SaveDouble}=require('./binary');
-const fail=(code,message)=>Object.assign(new Error(message),{code});
-function integer(v,max,name='Value'){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<0||v>max)throw fail('INVALID_INPUT',`${name} must be an integer between 0 and ${max}.`);return v;}
+const {fail,integer}=require('./checks');
+
 
 // Gamatoto level -> XP: level 1 is 0, else the xp of row level-2.
 function xpFromLevel(levels,level){if(!levels)return null;level-=1;if(level<1)return 0;return levels[level-1]?.xpNeeded??null;}
@@ -696,8 +734,8 @@ module.exports={apply,maxAccount,metadata,maxPartLevel,shrineLimits,rarityNames}
 'use strict';
 // Additional single operations (rare ticket trade, gold pass, slots, aku realm, ...).
 const {SaveDouble}=require('./binary');
-const fail=(code,message)=>Object.assign(new Error(message),{code});
-function integer(v,max,name='Value'){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<0||v>max)throw fail('INVALID_INPUT',`${name} must be an integer between 0 and ${max}.`);return v;}
+const {fail,integer}=require('./checks');
+
 const LIMITS={rareTickets:299,hundredMillion:9999,stageClear:9999};
 const MIN_VERSION={gold_add:80000,gold_remove:80000,aku:100900,hundred_million:140200};
 
@@ -716,13 +754,19 @@ const dbl=v=>new SaveDouble(v);
 function resetLogin(save){const row=save.data.logins.find(p=>p[0]===5100);if(row)row[1]=0;}
 
 function apply(save,edit,{now=()=>Math.floor(Date.now()/1000),random=Math.random}={}){
-  const op=edit.operation,meta=metadata(save,op),v=Object.fromEntries(meta.fields.map(f=>[f.id,integer(edit[f.id],f.max)])),d=save.data;
+  const op=edit.operation,meta=metadata(save,op),d=save.data;
   if(op==='rare_trade'){
+    // Same as native_extra.py: the room left is worked out when this edit runs. If another edit in this SAVE (max rare
+    // tickets) filled the tickets first, there is nothing to prepare and the trade is skipped instead of failing the
+    // whole SAVE; a request above the room left is lowered to it. A full storage still fails.
+    const raw=edit.value;if(typeof raw!=='number'||!Number.isSafeInteger(raw)||raw<0)throw fail('INVALID_INPUT','Value must be a whole number.');
+    const value=Math.min(raw,meta.fields[0].max);if(value===0)return;
     const i=d.storageTypes.findIndex((t,k)=>t===0||(t===2&&d.storageIds[k]===1));
-    if(meta.fields[0].max===0||i<0)throw fail('INVALID_INPUT','No ticket capacity or storage space.');
-    d.storageTypes[i]=2;d.storageIds[i]=1;d.gachaTradeProgress=v.value*5;
+    if(i<0)throw fail('INVALID_INPUT','No special-skill storage space for the trade.');
+    d.storageTypes[i]=2;d.storageIds[i]=1;d.gachaTradeProgress=value*5;return;
   }
-  else if(op==='hundred_million')d.hundredMillionTicket=v.value;
+  const v=Object.fromEntries(meta.fields.map(f=>[f.id,integer(edit[f.id],f.max)]));
+  if(op==='hundred_million')d.hundredMillionTicket=v.value;
   else if(op==='slots')d.unlockedLineups=v.value;
   else if(op==='aku'){const st=d.aku.clears[0][0];st.forEach((_,i)=>{st[i]=i<v.progress?v.count:0;});}
   else if(op==='gold_add'){
@@ -752,6 +796,23 @@ const {T,list,struct,when}=require('./codec');
 const {SaveReader,SaveWriter}=require('./binary');
 
 const notJp=ctx=>!ctx.jp;
+// JP 16.1.0 may carry four opaque bytes immediately before the 90100 marker.
+// Keep both the original layout and the extension byte-for-byte.
+const jp161Marker90100={
+  read(reader,ctx,save){
+    if(ctx.jp&&ctx.gv===160100){
+      const {b,p,end}=reader;
+      if(p>=20&&p+8<=end&&b.readInt32LE(p-20)===90000&&b.readInt32LE(p)!==90100&&b.readInt32LE(p+4)===90100){
+        save.jp161SectionExtension=reader.bytes(4);
+      }
+    }
+    return reader.int();
+  },
+  write(writer,marker,ctx,save){
+    if(ctx.jp&&ctx.gv===160100&&save.jp161SectionExtension)writer.bytes(save.jp161SectionExtension);
+    writer.int(marker);
+  },
+};
 // A daylight-saving flag the game writes after some dates, outside JP from version 49 on.
 const dst=name=>when(ctx=>!ctx.jp&&ctx.gv>=49,[name,T.bool]);
 
@@ -1115,7 +1176,7 @@ const later=[
   ['wildcatStartTimes',shortCount(struct([['key',T.short],['value',T.int]]))],
   ['marker90000',T.int],
   ['unknownShort2',T.short],['unknownShort3',T.short],['unknown15',T.int],['unknownDouble1',T.double],
-  ['marker90100',T.int],
+  ['marker90100',jp161Marker90100],
   ['unknownTuples',shortCount(struct([['a',T.int],['b',T.int],['c',T.short],['d',T.int],['e',T.int],['f',T.int],['g',T.short]]))],
   ['unknownIntDoubles',shortCount(struct([['key',T.int],['value',T.double]]))],
   ['gauntlets',gauntlet()],
@@ -1442,6 +1503,29 @@ class GameData{
   // Gacha item name: an id past the list gives the untranslated key.
   gatyaName(cc,id){const names=this.gatyaItemNames(cc);if(!names)return null;return id<names.length?names[id]:'gatya_item_unknown_name';}
   // Enemyname.tsv (empty lines kept): first cell per line.
+  // 마계편 (Aku Realms) stage names in stage order: resLocal/StageName_DM_<lang>.csv, one line, "＠" ends the list.
+  // Story treasure groups of one real chapter (0-2 EoC, 3-5 ItF, 6-8 CotC). DataLocal/treasureData<0|1|2_n>.csv lists
+  // the group sizes (one number per row), then one row of SAVE treasure slots per group ended by -1;
+  // resLocal/Treasure3_<0|1|2_n>_<lang>.csv names group i on line i. Slots become stage numbers (46 and 47 stay, the
+  // rest are 45-slot). Anything that does not add up gives null.
+  treasureGroups(cc,chapter){
+    if(!Number.isInteger(chapter)||chapter<0||chapter>8)return null;
+    const type=chapter<3?'0':chapter<6?'1':`2_${chapter-6}`;
+    const data=this.csv(`treasureData${type}.csv`)||(chapter>5?this.csv('treasureData2_0.csv'):null);
+    const names=this.csv(`Treasure3_${type}_${this.lang()}.csv`,'resLocal',this.delim(cc))||(chapter>5?this.csv(`Treasure3_2_0_${this.lang()}.csv`,'resLocal',this.delim(cc)):null);
+    if(!data||!names)return null;
+    let n=0;while(n<data.length&&data[n].length===1)n++;
+    if(!n||data.length<n*2||names.length<n)return null;
+    const groups=[];
+    for(let g=0;g<n;g++){
+      const row=data[n+g].map(toInt),end=row.indexOf(-1),slots=end<0?null:row.slice(0,end);
+      if(!slots||!slots.length||slots.length!==toInt(data[g][0])||slots.some(x=>x<0||x>47))return null;
+      const name=String(names[g]?.[0]??'').trim();if(!name)return null;
+      groups.push({id:g,name,stages:[...new Set(slots.map(x=>x===46||x===47?x:45-x))].sort((a,b)=>a-b)});
+    }
+    return groups;
+  }
+  akuStageNames(cc){const rows=this.csv(`StageName_DM_${this.lang()}.csv`,'resLocal',this.delim(cc));if(!rows||!rows.length)return null;const names=[];for(const row of rows)for(const cell of row){const name=String(cell??'').trim();if(name==='＠')return names;if(name)names.push(name);}return names;}
   enemyNames(){const rows=this.csv('Enemyname.tsv','resLocal','	',true);return rows&&rows.map(r=>String(r[0]??''));}
   // Unit_Explanation<id+1>_<lang>.csv: one line per form, the name first.
   catNames(cc,id){const rows=this.csv(`Unit_Explanation${id+1}_${this.lang()}.csv`,'resLocal',this.delim(cc),true);return rows&&rows.map(r=>String(r[0]??''));}
@@ -1504,8 +1588,16 @@ function parse(buffer,cc,{log=null}={}){
   const detected=DETECT_ORDER.find(c=>stored===checksum(body,c)),region=detected||cc;
   const ctx={cc:region,jp:region==='jp',gv:buffer.readInt32LE(0)};
   const reader=new SaveReader(buffer,{end,log});
-  const data=format.save.read(reader,ctx);
-  return {cc:region,requestedCc:cc,gameVersion:ctx.gv,checksumOk:Boolean(detected),data};
+  try{
+    const data=format.save.read(reader,ctx);
+    return {cc:region,requestedCc:cc,gameVersion:ctx.gv,checksumOk:Boolean(detected),data};
+  }catch(error){
+    if(error instanceof Error&&Number.isInteger(error.offset)){
+      error.saveDiagnostics={region,gameVersion:versionText(ctx.gv),checksumOk:Boolean(detected),
+        byteLength:buffer.length,offset:error.offset,field:error.saveField??null};
+    }
+    throw error;
+  }
 }
 function serialize(save){
   const ctx={cc:save.cc,jp:save.cc==='jp',gv:save.data.gameVersion};
@@ -1543,7 +1635,7 @@ const MANAGED={catfood:'catfood',rare_tickets:'rareTicket',platinum_tickets:'pla
 const KIND='managed_items';
 const PLATINUM_SHARDS_MIN_GV=100600;
 
-const fail=(code,message)=>Object.assign(new Error(message),{code});
+const {fail}=require('./checks');
 // Leadership is a 16-bit field, the rest 32-bit (the field's range applies when maxes are off).
 function limit(save,name){
   const {cap}=require('./settings');
@@ -1657,7 +1749,9 @@ function climber(save,gd,id){
     return true;
   }
   return {
-    unit,
+    unit,strict,
+    // Whether one more level-up would be taken (read only).
+    canClimb(){return Boolean(unit)&&nextStep(up.base+1,Math.min(unit.originalMax[0]+bonus,unit.maxCatseye))!==null;},
     climbAll(){while(step());},
     climb(n){for(let i=0;i<n&&step();i++);},
     reset(){up.base=0;setAt(save.data.catsCatseyesUsed,id,0);},
@@ -1693,31 +1787,60 @@ function upgradeBy(save,gd,ids,amount){
   if(!Number.isSafeInteger(amount)||amount<=0)throw fail('INVALID_INPUT','amount must be greater than 0.');
   keepCapRecords(save,gd,ids,()=>climbers(save,gd,ids).forEach(c=>c.climb(amount)));
 }
-function setLevel(save,gd,ids,base,plus){
+// The level range a set-level edit on these cats may ask for: the highest maximum among them, since each cat stops at
+// its own maximum (setLevel). The lowest maximum held every selected cat at 1+0 when one of them could not level up
+// (GUI select-all, 2026-12-05). Used by the level metadata, so the range offered and the level applied agree.
+function levelLimits(rows,ids){
+  const entries=ids.map(id=>rows?.[id]);
+  if(!entries.length||entries.some(r=>!r))return null;
+  return {baseMax:Math.max(...entries.map(r=>r.maxCatseye)),plusMax:Math.max(...entries.map(r=>r.maxPlus))};
+}
+// Sets each cat to base+plus (up or down), stopping at its own maximum. keepPlus (GUI selections with the plus left
+// empty): each cat keeps its own plus. A cat the account cannot take all the way (rank-reward cap, strict upgrade
+// rules) goes as far as it can; it is only put back when that would be below where it was.
+// Same rules as bcsfe_handler.py. It fails only when no selected cat ends up where it was asked to.
+function setLevel(save,gd,ids,base,plus,{keepPlus=false}={}){
   keepCapRecords(save,gd,ids,()=>{
     const cs=climbers(save,gd,ids,{requireAll:true});
     if(!Number.isSafeInteger(base)||!Number.isSafeInteger(plus))throw fail('INVALID_INPUT','base and plus must be integers.');
     if(base<1)throw fail('INVALID_INPUT','Base level must be at least 1.');
-    for(const c of cs)if(base>c.maxBase()||plus>c.maxPlus())throw fail('CAT_LEVEL_LIMIT','Level is above the limit.');
+    if(base>Math.max(...cs.map(c=>c.maxBase()))||plus>Math.max(...cs.map(c=>c.maxPlus())))throw fail('CAT_LEVEL_LIMIT','Level is above the limit.');
+    let changed=0;
     cs.forEach((c,i)=>{
-      c.reset();c.climb(base-1);c.setPlus(plus);
-      const up=save.data.catsUpgrade[ids[i]];if(up.base!==base-1||up.plus!==plus)throw fail('CAT_LEVEL_UNREACHABLE','That level cannot be reached.');
+      const up=save.data.catsUpgrade[ids[i]],eyes=save.data.catsCatseyesUsed,original={base:up.base,plus:up.plus,eyes:Array.isArray(eyes)?eyes[ids[i]]:undefined};
+      const b=Math.min(base,c.maxBase()),p=keepPlus?original.plus:Math.min(plus,c.maxPlus());
+      if(b===original.base+1&&p===original.plus){changed++;return;} // already there: left untouched
+      if(b!==original.base+1){c.reset();c.climb(b-1);}
+      c.setPlus(p);
+      // Held below where it was: put it back (a hold never lowers a cat).
+      if(up.base<b-1&&up.base<original.base){up.base=original.base;up.plus=original.plus;if(original.eyes!==undefined)setAt(eyes,ids[i],original.eyes);}
+      else changed++;
     });
+    if(!changed)throw fail('CAT_LEVEL_UNREACHABLE','That level cannot be reached.');
   });
 }
 // Max base and plus: every cat must have catalog limits; each climbs as far as it can and takes the catalog plus, and
-// the result must be the catalog maximum.
+// the result must be the catalog maximum. Under strict upgrade "max" is as far as the SAVE's progress allows: plus up
+// to the unit's original plus maximum and the claimed rank-reward bonus, and a cat may stop below the catalog maximum
+// when no further level-up is possible. Returns those cats as [id, level, max].
 function maxBasePlus(save,gd,ids){
-  keepCapRecords(save,gd,ids,()=>{
+  return keepCapRecords(save,gd,ids,()=>{
     const rows=gd.unitBuy();if(!rows)throw unavailable();
     const expected=ids.map(id=>{const row=rows[id];if(!row)throw unavailable();if(row.maxCatseye<1||row.maxPlus<0)throw fail('CAT_LEVEL_UNSUPPORTED','Unsupported level data.');return [row.maxCatseye-1,row.maxPlus];});
     const cs=ids.map(id=>climber(save,gd,id));
-    cs.forEach((c,i)=>{c.climbAll();c.setPlus(expected[i][1]);});
-    cs.forEach((c,i)=>{const up=save.data.catsUpgrade[ids[i]];if(up.base!==expected[i][0]||up.plus!==expected[i][1])throw fail('CAT_LEVEL_BACKEND_FAILURE','Level did not reach the maximum.');});
+    const plusTarget=cs.map((c,i)=>{const max=expected[i][1];if(!c.strict)return max;const row=rows[ids[i]],up=save.data.catsUpgrade[ids[i]],record=save.data.catsMaxUpgrade[ids[i]];
+      const cap=Number.isSafeInteger(row.originalMax?.[1])&&Number.isSafeInteger(record?.plus)?row.originalMax[1]+record.plus:max;return Math.max(Math.min(max,cap),Math.min(up.plus,max));});
+    cs.forEach((c,i)=>{c.climbAll();c.setPlus(plusTarget[i]);});
+    const held=[];
+    cs.forEach((c,i)=>{const up=save.data.catsUpgrade[ids[i]];if(up.plus!==plusTarget[i])throw fail('CAT_LEVEL_BACKEND_FAILURE','Level did not reach the maximum.');
+      if(up.base===expected[i][0])return;
+      if(!c.strict||up.base>expected[i][0]||c.canClimb())throw fail('CAT_LEVEL_BACKEND_FAILURE','Level did not reach the maximum.');
+      held.push([ids[i],up.base+1,expected[i][0]+1]);});
+    return held;
   });
 }
 
-module.exports={maxUpgrade,upgradeBy,setLevel,maxBasePlus,climber};
+module.exports={maxUpgrade,upgradeBy,setLevel,levelLimits,maxBasePlus,climber};
 
 },
 "src/canbot-engine/maps.js":function(module,exports,require){
@@ -1730,7 +1853,7 @@ module.exports={maxUpgrade,upgradeBy,setLevel,maxBasePlus,climber};
 // event containers: the others do not carry their stage total in this path. Unclearing lowers progress,
 // zeroes the stage and closes later crowns (and the next map when it is the first crown). Zero Legends and the
 // Catclaw dojo do not store those unlock changes.
-const fail=(code,message)=>Object.assign(new Error(message),{code});
+const {fail,integer}=require('./checks');
 const MAPS={
   sol:{kind:'event',type:0,code:'N',base:0},
   event:{kind:'event',type:1,code:'S',base:1000},
@@ -1747,7 +1870,7 @@ const MAPS={
   dojo_catclaw_championships:{kind:'zero',path:['block140000','dojoChapters'],code:'G',base:37000,noR:true},
 };
 const MAX_CLEAR=9999;
-function integer(v,max,name){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<0||v>max)throw fail('INVALID_INPUT',`${name} must be an integer between 0 and ${max}.`);return v;}
+
 
 // One adapter shape for every layout: maps(), stars(m), stages(m,s), progress/unlock/clear get+set.
 function adapter(save,def){
@@ -1888,12 +2011,13 @@ function maxCats(save,gd,at){
   const eligible=[];
   for(const id of obtainable){const row=rows[id];if(!row||row.gameVersion===-1)throw fail('CAT_LEVEL_METADATA_UNAVAILABLE','Level data is unavailable.');if(row.gameVersion<=save.gameVersion)eligible.push(id);}
   at('cat_unlock');for(const id of eligible)cats.unlock(save,gd,id);
-  at('cat_levels');if(eligible.length)levels.maxBasePlus(save,gd,eligible);
+  at('cat_levels');const levelHeld=eligible.length?levels.maxBasePlus(save,gd,eligible):[];
   at('cat_forms');cats.forms(save,gd,eligible,{fourth:false});cats.forms(save,gd,eligible,{fourth:true});
   at('cat_guide');for(const id of eligible){cats.editUnlock(save,gd,id);save.data.catGuideCollected[id]=1;}
   at('cat_talents');const outcome=eligible.length?talents.maxTalents(save,gd,eligible,{composite:true}):null;
   at('cat_rank_sale');save.data.rankUpSaleValue=0x7fffffff;
-  return outcome;
+  if(outcome&&levelHeld.length)outcome.levelHeld=levelHeld;
+  return outcome||(levelHeld.length?Object.assign([],{levelHeld}):outcome);
 }
 
 // edit: {components:{name:bool}, mapCategories:[...]}; now(): seconds, for the managed-item records.
@@ -1938,7 +2062,7 @@ module.exports={maxAccount,maxResources,COMPONENTS};
 const story=require('./story'),maps=require('./maps'),expedition=require('./expedition'),extra=require('./extra');
 const items=require('./items'),settings=require('./settings'),misc=require('./misc'),collections=require('./collections'),talents=require('./talents');
 const e={versionText:gv=>{const s=String(gv).padStart(6,'0');return `${Number(s.slice(0,2))}.${Number(s.slice(2,4))}.${Number(s.slice(4,6))}`;}};
-const fail=(code,message)=>Object.assign(new Error(message),{code});
+const {fail}=require('./checks');
 const MAX={treasureLevel:9999,itfTimedScore:9999,stageClear:9999,platinumTickets:9};
 const ITEM_NAMES=['catfood','xp','normal_tickets','rare_tickets','platinum_tickets','legend_tickets','platinum_shards','np','leadership'];
 const INVENTORY_CATEGORY={catamins:6,catseyes:5,labyrinth_medals:11,treasure_chests:12,base_materials:7,battle_items:3};
@@ -1948,7 +2072,8 @@ function storyMeta(save,gd){
   const base=story.layout(save),{chapters}=misc.storyMetadata(save,gd);
   for(let id=0;id<base;id++){const [key,n]=id<3?['everyplay_mapname_J',id+1]:id<6?['everyplay_mapname_W',id-2]:['everyplay_mapname_P',id-5];names.push(loc.get(key).replace('%d',String(n)));}
   return {chapters:chapters.map(c=>{const raw=c.id<3?c.id:c.id+1,ob=d.outbreaks.find(p=>p[0]===raw);
-      return {id:c.id,group:story.chapterType(c.id),name:names[c.id],stages:c.stages,outbreakStages:ob?ob[1].map(p=>p[0]).sort((a,b)=>a-b):[]};}),
+      const tg=(()=>{try{return gd?.treasureGroups?.(save.cc,c.id)||null;}catch{return null;}})();
+      return {id:c.id,group:story.chapterType(c.id),name:names[c.id],stages:c.stages,outbreakStages:ob?ob[1].map(p=>p[0]).sort((a,b)=>a-b):[],...(tg?{treasureGroups:tg}:{})};}),
     treasureMax:3,treasureCustomMax:MAX.treasureLevel,scoreMax:MAX.itfTimedScore,clearMax:settings.cap(MAX.stageClear,15)};
 }
 function itemMeta(save){
@@ -2001,14 +2126,18 @@ const EXTRA_TEXT={
   rare_trade:{name:'Tickets to prepare for trade',nameKo:'교환할 레어 티켓 수량',note:'Prepares trade progress and one special-skill storage slot. Tickets are obtained by trading in game; the ticket balance is not changed here.',noteKo:'특수 능력 저장고에 교환에 필요한 항목을 준비합니다. 레어 티켓은 게임에서 교환을 완료해야 받을 수 있습니다.'},
   hundred_million:{name:'100 Million Tickets',nameKo:'1억 다운로드 기념 티켓 수량',note:'This is the legacy 100-million-download ticket field; availability depends on the game event.',noteKo:'1억 다운로드 기념 티켓 수량을 바꿉니다. 게임 내 사용 가능 여부는 이벤트에 따라 달라집니다.'},
   slots:{name:'Unlocked Lineups',nameKo:'해금된 편성 슬롯 수'},
-  aku:{names:[['First stages to clear','처음부터 클리어 처리할 스테이지 수'],['Clear count','스테이지별 클리어 횟수']],note:'Applies the count to the first N Aku stages and resets every later stage to zero, matching the original progress editor.',noteKo:'처음부터 지정한 수만큼의 마계편 스테이지에 클리어 횟수를 적용합니다. 이후 스테이지의 클리어 횟수는 0이 됩니다.'},
+  aku:{names:[['First stages to clear','처음부터 클리어 처리할 스테이지 수'],['Clear count','스테이지별 클리어 횟수']],note:'Applies the clear count to every Aku stage up to the chosen one and resets every later stage to zero.',noteKo:'처음부터 고른 스테이지까지 클리어 횟수를 적용합니다. 이후 스테이지의 클리어 횟수는 0이 됩니다.'},
   gold_add:{name:'Officer ID (0 = random)',nameKo:'회원 번호 (0이면 자동 생성)',note:'Applies the upstream Gold Pass state with a 30-day term and renewal. Resets its claimed rewards and login bonus counter.',noteKo:'30일 골드 회원 상태를 등록합니다. 수령한 회원 보상 기록과 로그인 보너스 횟수를 초기화합니다.'},
   gold_remove:{note:'Removes Gold Pass state and resets its claimed rewards and login bonus counter.',noteKo:'골드 회원 상태를 해제하고 수령한 회원 보상 기록과 로그인 보너스 횟수를 초기화합니다.'},
 };
-function extraMeta(save,op){
+function extraMeta(save,op,gd){
   const base=extra.metadata(save,op),t=EXTRA_TEXT[op];
   const fields=base.fields.map((f,i)=>({id:f.id,name:t.names?t.names[i][0]:t.name,nameKo:t.names?t.names[i][1]:t.nameKo,max:f.max}));
   if(op==='slots')fields[0].value=save.data.unlockedLineups;
+  // 마계편: stage names for the progress picker (only when the game data names every stage), and where the save stands.
+  if(op==='aku'){const st=save.data.aku.clears[0][0],cleared=st.findIndex(v=>!(Number(v)>0)),names=(()=>{try{return gd?.akuStageNames?.(save.cc)||null;}catch{return null;}})();
+    fields[0].value=cleared<0?st.length:cleared;fields[1].value=Number(st[0])>0?Math.min(Number(st[0]),fields[1].max):1;
+    if(names&&names.length>=st.length)fields[0].labels=names.slice(0,st.length);}
   return {fields,...(t.note?{note:t.note,noteKo:t.noteKo}:{})};
 }
 function mapMeta(save,gd,category){return maps.metadata(save,gd,category,{display:true});}
@@ -2068,13 +2197,10 @@ function collectionMeta(save,gd,kind){
 
 function catLevelMeta(save,gd,ids){
   if(!Array.isArray(ids)||!ids.length)throw fail('INVALID_INPUT','Select cats first.');
-  const rows=gd.unitBuy(),entries=[];
-  for(const id of [...new Set(ids)]){
-    if(typeof id!=='number'||!Number.isSafeInteger(id)||id<0||id>=save.data.catsUnlocked.length)throw fail('INVALID_INPUT',`Cat ID ${id} was not found.`);
-    const r=rows?.[id];if(!r)throw fail('CAT_LEVEL_METADATA','Level data is unavailable.');
-    entries.push({baseMax:r.maxCatseye,plusMax:r.maxPlus});
-  }
-  return {baseMax:Math.min(...entries.map(e=>e.baseMax)),plusMax:Math.min(...entries.map(e=>e.plusMax))};
+  const rows=gd.unitBuy(),list=[...new Set(ids)];
+  for(const id of list)if(typeof id!=='number'||!Number.isSafeInteger(id)||id<0||id>=save.data.catsUnlocked.length)throw fail('INVALID_INPUT',`Cat ID ${id} was not found.`);
+  const limits=require('./levels').levelLimits(rows,list);if(!limits)throw fail('CAT_LEVEL_METADATA','Level data is unavailable.');
+  return limits;
 }
 function talentMeta(save,gd,ids){
   const versions={saveGameVersion:e.versionText(save.gameVersion),catalogGameVersion:gd.version()};
@@ -2137,7 +2263,7 @@ function handle(save,gd,request){
     if(a==='expedition_metadata')return {success:true,...expeditionMeta(save,gd)};
     if(a==='shrine_metadata')return {success:true,...shrineMeta(save,gd)};
     if(a==='map_metadata')return {success:true,...mapMeta(save,gd,request.category)};
-    if(a==='extra_metadata'){try{return {success:true,...extraMeta(save,request.operation)};}catch(err){if(/^(EXTRA_|LINEUP_|AKU_)/.test(err.code||''))return {success:false,errorCode:err.code};throw err;}}
+    if(a==='extra_metadata'){try{return {success:true,...extraMeta(save,request.operation,gd)};}catch(err){if(/^(EXTRA_|LINEUP_|AKU_)/.test(err.code||''))return {success:false,errorCode:err.code};throw err;}}
     if(a==='collection_metadata'){try{return {success:true,...collectionMeta(save,gd,request.collection)};}catch(err){if(/^(COLLECTION_UNSUPPORTED_VERSION|EVENT_TICKET_)/.test(err.code||''))return {success:false,errorCode:err.code};throw err;}}
     if(a==='cat_level_metadata'){
       try{return {success:true,...catLevelMeta(save,gd,request.catIds)};}
@@ -2162,8 +2288,7 @@ module.exports={handle};
 // gambling events, aku realm), scores and adding cats to storage.
 const {SaveDouble}=require('./binary');
 const story=require('./story'),{removeGoldPass}=require('./extra');
-const fail=(code,message)=>Object.assign(new Error(message),{code});
-function integer(v,max,name='Value'){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<0||v>max)throw fail('INVALID_INPUT',`${name} must be an integer between 0 and ${max}.`);return v;}
+const {fail,integer}=require('./checks');
 const convertStage=i=>i===46||i===47?i:45-i;
 
 // Story metadata: every chapter needs its name keys and 48 stage names; returns stage names per chapter.
@@ -2483,11 +2608,11 @@ module.exports={DEFAULTS,get,fromSession,use,cap};
 // Story, treasure, outbreak and other single-area edits. Main story:
 // 10 chapter slots of 51 stages, slot 3 unused; the 9 real chapters have 48 playable stages. Treasures are stored in
 // a different stage order (convert below).
-const fail=(code,message)=>Object.assign(new Error(message),{code});
+const {fail,integer}=require('./checks');
 const LIMIT={stageClear:9999,treasure:9999,timedScore:9999,catamins:9999,catseyes:9999,labyrinth_medals:9999,treasure_chests:9999,base_materials:9999,battle_items:9999,catfruit_old:128,catfruit_new:998};
 const FPS=30;
 
-function integer(v,max,name='Value'){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<0||v>max)throw fail('INVALID_INPUT',`${name} must be an integer between 0 and ${max}.`);return v;}
+
 const rawChapter=cid=>cid<3?cid:cid+1;
 const chapterType=index=>index<3?0:index<6?1:2;
 const treasureIndex=i=>i===46||i===47?i:45-i;
@@ -2636,13 +2761,15 @@ function classify(td,save,id){
   return [outcome(id,talents,missing.length?VALID_SUBSET:FULL_MATCH,null,ids.length,catalog.length,missing),levels];
 }
 
-// composite: Max Account (cats without talents and NO_BLOCK cats are skipped). INVALID always stops.
+// composite: Max Account (cats without talents and NO_BLOCK cats are skipped). An INVALID cat stops a named-cat edit;
+// in Max Account it is left untouched and reported (owner decision 2026-11-17, as for reviewed named-cat edits), unless
+// no cat with talents could be verified at all.
 function maxTalents(save,gd,ids,{composite=false}={}){
   const td=gd.talentData(save.cc);if(!td)throw fail('CAT_TALENT_METADATA_UNAVAILABLE','METADATA_READ');
   const members=[],targets=new Map();
   for(const id of ids){const [m,levels]=classify(td,save,id);members.push(m);if(levels)targets.set(id,levels);}
-  let blocking=members.filter(m=>m.talentStatus===INVALID||(m.talentStatus===NO_TALENTS&&!composite));
-  const selected=ids.filter(id=>targets.has(id)),skipped=members.filter(m=>m.talentStatus===NO_BLOCK);
+  const selected=ids.filter(id=>targets.has(id)),skipped=members.filter(m=>m.talentStatus===NO_BLOCK),invalid=members.filter(m=>m.talentStatus===INVALID);
+  let blocking=members.filter(m=>(m.talentStatus===INVALID&&(!composite||!selected.length))||(m.talentStatus===NO_TALENTS&&!composite));
   if(!blocking.length&&!selected.length&&skipped.length&&!composite)blocking=skipped;
   if(blocking.length)throw fail(blocking[0].reason,'TARGET_CHECK');
   const result=members.filter(m=>m.talentStatus!==NO_TALENTS);
@@ -2680,7 +2807,7 @@ const INVENTORY={catfruit:'개다래 열매·씨앗',catamins:'고양이 드링�
 const MAPS={sol:'레전드 스토리',event:'이벤트 맵',collab:'콜라보 맵',uncanny:'신 레전드 스토리',catamin_stages:'캣츠아이 스테이지',towers:'냥코탑',gauntlets:'강습',collab_gauntlets:'콜라보 강습',behemoth_culling:'초수 토벌',clear_enigma_stages:'수수께끼 스테이지',legend_quest:'레전드 퀘스트',zero_legends:'제로 레전드',dojo_catclaw_championships:'냥코 도장 대회'};
 const COLLECTIONS={skills:'특수능력',enigma:'수수께끼 스테이지',endless:'무한 배틀 아이템',storage_skills:'저장고 특수능력',rank_rewards:'유저랭크 보상',talent_orbs:'본능 구슬',scheme_items:'이벤트 해금 항목',event_tickets:'이벤트 티켓',enemy_guide:'적 캐릭터 도감',medals:'메달',missions:'미션',storage:'저장고'};
 const EXPEDITION={xp:'가마토토 XP',level:'가마토토 레벨',helpers:'가마토토 대원',engineers:'오토토 대원',shrine_level:'고양이 신사 레벨',shrine_xp:'고양이 신사 XP',shrine_appear:'고양이 신사 표시',shrine_disappear:'고양이 신사 숨기기',cannon_levels:'대포 레벨',cannon_development:'대포 개발'};
-const EXTRA={rare_trade:'레어 티켓 교환 준비',hundred_million:'1억 티켓',slots:'편성 슬롯',aku:'악마 스테이지',gold_add:'냥코클럽 골드 추가',gold_remove:'냥코클럽 골드 해제'};
+const EXTRA={rare_trade:'레어 티켓 교환 준비',hundred_million:'1억 티켓',slots:'편성 슬롯',aku:'마계편 진행도',gold_add:'냥코클럽 골드 추가',gold_remove:'냥코클럽 골드 해제'};
 const SIMPLE={fix_gamatoto_crash:'가마토토 오류 복구',fix_ototo_crash:'오토토 오류 복구',fix_time_errors:'시간 오류 복구',fix_officer_pass_crash:'냥코클럽 오류 복구',unlock_equip_menu:'장비 메뉴 해금',restart_pack:'리스타트 팩 설정',reset_gambling_events:'뽑기 이벤트 초기화',reset_golden_cat_cpus:'황금 고양이 CPU 초기화',unlock_aku_realm:'악마 영역 해금',filibuster_reclearing:'필리버스터 재클리어'};
 const TYPES={max_all:'모든 아이템 최대',max_account:'계정 최대화',special_skills:'특수능력 최대',clear_to_japan:'일본까지 클리어',playtime:'플레이 시간',gacha_seed:'가챠 시드',score:'점수'};
 const ACTIONS={max_items:'모든 아이템 최대',max_cats:'모든 고양이 최대 강화',unlock_cats:'모든 고양이 획득',max_talents:'모든 고양이 본능 최대',true_form_cats:'모든 고양이 3형태',fourth_form_cats:'모든 고양이 4형태',max_special_skills:'특수능력 전체 최대',max_account:'계정 최대화'};

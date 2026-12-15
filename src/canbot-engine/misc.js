@@ -5,8 +5,7 @@
 // gambling events, aku realm), scores and adding cats to storage.
 const {SaveDouble}=require('./binary');
 const story=require('./story'),{removeGoldPass}=require('./extra');
-const fail=(code,message)=>Object.assign(new Error(message),{code});
-function integer(v,max,name='Value'){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<0||v>max)throw fail('INVALID_INPUT',`${name} must be an integer between 0 and ${max}.`);return v;}
+const {fail,integer}=require('./checks');
 const convertStage=i=>i===46||i===47?i:45-i;
 
 // Story metadata: every chapter needs its name keys and 48 stage names; returns stage names per chapter.

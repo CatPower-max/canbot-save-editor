@@ -13,7 +13,7 @@ const MANAGED={catfood:'catfood',rare_tickets:'rareTicket',platinum_tickets:'pla
 const KIND='managed_items';
 const PLATINUM_SHARDS_MIN_GV=100600;
 
-const fail=(code,message)=>Object.assign(new Error(message),{code});
+const {fail}=require('./checks');
 // Leadership is a 16-bit field, the rest 32-bit (the field's range applies when maxes are off).
 function limit(save,name){
   const {cap}=require('./settings');

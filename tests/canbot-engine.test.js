@@ -10,6 +10,41 @@ const engine=require('../src/canbot-engine');
 
 const roundtrip=(codec,bytes,ctx={gv:150700,cc:'kr',jp:false})=>{const r=new SaveReader(Buffer.from(bytes));const v=codec.read(r,ctx);assert.equal(r.p,bytes.length,'reads every byte');const w=new SaveWriter();codec.write(w,v,ctx);return {value:v,out:w.toBuffer()};};
 
+test('an incomplete JP SAVE reports its field and offset without exposing SAVE data',()=>{
+  const body=Buffer.alloc(64);
+  body.writeInt32LE(160100);
+  const bytes=Buffer.concat([body,Buffer.from(engine.checksum(body,'jp'))]);
+  assert.throws(()=>engine.parse(bytes,'jp'),error=>{
+    assert.equal(error.code,'SAVE_TRUNCATED');
+    assert.deepEqual(Object.keys(error.saveDiagnostics).sort(),
+      ['byteLength','checksumOk','field','gameVersion','offset','region']);
+    assert.equal(error.saveDiagnostics.gameVersion,'16.1.0');
+    assert.equal(error.saveDiagnostics.checksumOk,true);
+    assert.equal(error.saveDiagnostics.offset,error.offset);
+    assert.match(error.saveDiagnostics.field,/^[a-zA-Z][a-zA-Z0-9.]*$/);
+    return true;
+  });
+});
+
+test('JP 16.1.0 retains the four bytes before marker 90100 and accepts the old layout',()=>{
+  const [,markerCodec]=require('../src/canbot-engine/format').save.fields.find(([name])=>name==='marker90100');
+  const prefix=Buffer.alloc(20),marker=Buffer.alloc(4),extension=Buffer.from([1,2,3,4]);
+  prefix.writeInt32LE(90000);marker.writeInt32LE(90100);
+  const ctx={jp:true,cc:'jp',gv:160100};
+  for(const extra of [Buffer.alloc(0),extension]){
+    const reader=new SaveReader(Buffer.concat([prefix,extra,marker])),writer=new SaveWriter(),save={};
+    reader.p=20;
+    assert.equal(markerCodec.read(reader,ctx,save),90100);
+    markerCodec.write(writer,90100,ctx,save);
+    assert.deepEqual(writer.toBuffer(),Buffer.concat([extra,marker]));
+    assert.equal(reader.remaining,0);
+  }
+  const other=new SaveReader(Buffer.concat([prefix,extension,marker])),save={};
+  other.p=20;
+  assert.notEqual(markerCodec.read(other,{jp:false,cc:'en',gv:160100},save),90100);
+  assert.equal(save.jp161SectionExtension,undefined);
+});
+
 test('primitives write back the exact bytes they were read from',()=>{
   const cases=[[T.int,[0xff,0xff,0xff,0xff]],[T.uint,[1,2,3,4]],[T.short,[0x34,0x12]],[T.ushort,[0xff,0xff]],[T.byte,[0x80]],[T.ubyte,[0xff]],[T.long,[1,2,3,4,5,6,7,0x80]],
     // A bool keeps its raw byte: the game stores 2 in some "bool" tables (JP 16.0.3).

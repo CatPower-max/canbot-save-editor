@@ -7,6 +7,23 @@ const {T,list,struct,when}=require('./codec');
 const {SaveReader,SaveWriter}=require('./binary');
 
 const notJp=ctx=>!ctx.jp;
+// JP 16.1.0 may carry four opaque bytes immediately before the 90100 marker.
+// Keep both the original layout and the extension byte-for-byte.
+const jp161Marker90100={
+  read(reader,ctx,save){
+    if(ctx.jp&&ctx.gv===160100){
+      const {b,p,end}=reader;
+      if(p>=20&&p+8<=end&&b.readInt32LE(p-20)===90000&&b.readInt32LE(p)!==90100&&b.readInt32LE(p+4)===90100){
+        save.jp161SectionExtension=reader.bytes(4);
+      }
+    }
+    return reader.int();
+  },
+  write(writer,marker,ctx,save){
+    if(ctx.jp&&ctx.gv===160100&&save.jp161SectionExtension)writer.bytes(save.jp161SectionExtension);
+    writer.int(marker);
+  },
+};
 // A daylight-saving flag the game writes after some dates, outside JP from version 49 on.
 const dst=name=>when(ctx=>!ctx.jp&&ctx.gv>=49,[name,T.bool]);
 
@@ -370,7 +387,7 @@ const later=[
   ['wildcatStartTimes',shortCount(struct([['key',T.short],['value',T.int]]))],
   ['marker90000',T.int],
   ['unknownShort2',T.short],['unknownShort3',T.short],['unknown15',T.int],['unknownDouble1',T.double],
-  ['marker90100',T.int],
+  ['marker90100',jp161Marker90100],
   ['unknownTuples',shortCount(struct([['a',T.int],['b',T.int],['c',T.short],['d',T.int],['e',T.int],['f',T.int],['g',T.short]]))],
   ['unknownIntDoubles',shortCount(struct([['key',T.int],['value',T.double]]))],
   ['gauntlets',gauntlet()],

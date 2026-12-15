@@ -3,8 +3,8 @@
 'use strict';
 // Gamatoto, Cat Shrine and Ototo edits.
 const {SaveDouble}=require('./binary');
-const fail=(code,message)=>Object.assign(new Error(message),{code});
-function integer(v,max,name='Value'){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<0||v>max)throw fail('INVALID_INPUT',`${name} must be an integer between 0 and ${max}.`);return v;}
+const {fail,integer}=require('./checks');
+
 
 // Gamatoto level -> XP: level 1 is 0, else the xp of row level-2.
 function xpFromLevel(levels,level){if(!levels)return null;level-=1;if(level<1)return 0;return levels[level-1]?.xpNeeded??null;}

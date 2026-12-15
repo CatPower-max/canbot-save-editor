@@ -3,8 +3,8 @@
 'use strict';
 // Additional single operations (rare ticket trade, gold pass, slots, aku realm, ...).
 const {SaveDouble}=require('./binary');
-const fail=(code,message)=>Object.assign(new Error(message),{code});
-function integer(v,max,name='Value'){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<0||v>max)throw fail('INVALID_INPUT',`${name} must be an integer between 0 and ${max}.`);return v;}
+const {fail,integer}=require('./checks');
+
 const LIMITS={rareTickets:299,hundredMillion:9999,stageClear:9999};
 const MIN_VERSION={gold_add:80000,gold_remove:80000,aku:100900,hundred_million:140200};
 
@@ -23,13 +23,19 @@ const dbl=v=>new SaveDouble(v);
 function resetLogin(save){const row=save.data.logins.find(p=>p[0]===5100);if(row)row[1]=0;}
 
 function apply(save,edit,{now=()=>Math.floor(Date.now()/1000),random=Math.random}={}){
-  const op=edit.operation,meta=metadata(save,op),v=Object.fromEntries(meta.fields.map(f=>[f.id,integer(edit[f.id],f.max)])),d=save.data;
+  const op=edit.operation,meta=metadata(save,op),d=save.data;
   if(op==='rare_trade'){
+    // Same as native_extra.py: the room left is worked out when this edit runs. If another edit in this SAVE (max rare
+    // tickets) filled the tickets first, there is nothing to prepare and the trade is skipped instead of failing the
+    // whole SAVE; a request above the room left is lowered to it. A full storage still fails.
+    const raw=edit.value;if(typeof raw!=='number'||!Number.isSafeInteger(raw)||raw<0)throw fail('INVALID_INPUT','Value must be a whole number.');
+    const value=Math.min(raw,meta.fields[0].max);if(value===0)return;
     const i=d.storageTypes.findIndex((t,k)=>t===0||(t===2&&d.storageIds[k]===1));
-    if(meta.fields[0].max===0||i<0)throw fail('INVALID_INPUT','No ticket capacity or storage space.');
-    d.storageTypes[i]=2;d.storageIds[i]=1;d.gachaTradeProgress=v.value*5;
+    if(i<0)throw fail('INVALID_INPUT','No special-skill storage space for the trade.');
+    d.storageTypes[i]=2;d.storageIds[i]=1;d.gachaTradeProgress=value*5;return;
   }
-  else if(op==='hundred_million')d.hundredMillionTicket=v.value;
+  const v=Object.fromEntries(meta.fields.map(f=>[f.id,integer(edit[f.id],f.max)]));
+  if(op==='hundred_million')d.hundredMillionTicket=v.value;
   else if(op==='slots')d.unlockedLineups=v.value;
   else if(op==='aku'){const st=d.aku.clears[0][0];st.forEach((_,i)=>{st[i]=i<v.progress?v.count:0;});}
   else if(op==='gold_add'){

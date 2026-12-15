@@ -21,8 +21,16 @@ function parse(buffer,cc,{log=null}={}){
   const detected=DETECT_ORDER.find(c=>stored===checksum(body,c)),region=detected||cc;
   const ctx={cc:region,jp:region==='jp',gv:buffer.readInt32LE(0)};
   const reader=new SaveReader(buffer,{end,log});
-  const data=format.save.read(reader,ctx);
-  return {cc:region,requestedCc:cc,gameVersion:ctx.gv,checksumOk:Boolean(detected),data};
+  try{
+    const data=format.save.read(reader,ctx);
+    return {cc:region,requestedCc:cc,gameVersion:ctx.gv,checksumOk:Boolean(detected),data};
+  }catch(error){
+    if(error instanceof Error&&Number.isInteger(error.offset)){
+      error.saveDiagnostics={region,gameVersion:versionText(ctx.gv),checksumOk:Boolean(detected),
+        byteLength:buffer.length,offset:error.offset,field:error.saveField??null};
+    }
+    throw error;
+  }
 }
 function serialize(save){
   const ctx={cc:save.cc,jp:save.cc==='jp',gv:save.data.gameVersion};

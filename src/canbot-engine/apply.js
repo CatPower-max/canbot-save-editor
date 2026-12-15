@@ -7,7 +7,7 @@ const items=require('./items'),cats=require('./cats'),levels=require('./levels')
 const maps=require('./maps'),expedition=require('./expedition'),collections=require('./collections'),extra=require('./extra');
 const {maxAccount,maxResources}=require('./maxaccount');
 const misc=require('./misc'),settingsModule=require('./settings');
-const fail=(code,message)=>Object.assign(new Error(message),{code});
+const {fail}=require('./checks');
 const MANAGED=Object.keys(items.MANAGED);
 const BROAD=new Set(['max_account','max_all']);
 const SUPPORTED_TYPES=new Set(['item','cat','max_all','max_account','story_clear','treasures','timed_scores','outbreaks','playtime','inventory','gacha_seed','special_skills','map','map_batch','expedition','collection','extra','clear_to_japan','simple','score']);
@@ -39,8 +39,8 @@ function applyOne(save,gd,edit,opts){
     const ids=catIds(edit),op=edit.operation;
     if(op==='storage_add')return misc.storageAdd(save,ids,edit.amount);
     if(op==='max_talents')return talents.maxTalents(save,gd,ids);
-    if(op==='max_base_plus'){levels.maxBasePlus(save,gd,ids);d.rankUpSaleValue=0x7fffffff;return;}
-    if(op==='set_level'){levels.setLevel(save,gd,ids,edit.base,edit.plus);d.rankUpSaleValue=0x7fffffff;return;}
+    if(op==='max_base_plus'){const held=levels.maxBasePlus(save,gd,ids);d.rankUpSaleValue=0x7fffffff;return {levelHeld:held};}
+    if(op==='set_level'){levels.setLevel(save,gd,ids,edit.base,edit.plus,{keepPlus:edit.keepPlus===true});d.rankUpSaleValue=0x7fffffff;return;}
     if(op==='max_upgrade'){levels.maxUpgrade(save,gd,ids);d.rankUpSaleValue=0x7fffffff;return;}
     if(op==='upgrade_by'){levels.upgradeBy(save,gd,ids,edit.amount);d.rankUpSaleValue=0x7fffffff;return;}
     return cats.applyCatOperation(save,gd,op,ids);

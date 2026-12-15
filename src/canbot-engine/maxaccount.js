@@ -30,12 +30,13 @@ function maxCats(save,gd,at){
   const eligible=[];
   for(const id of obtainable){const row=rows[id];if(!row||row.gameVersion===-1)throw fail('CAT_LEVEL_METADATA_UNAVAILABLE','Level data is unavailable.');if(row.gameVersion<=save.gameVersion)eligible.push(id);}
   at('cat_unlock');for(const id of eligible)cats.unlock(save,gd,id);
-  at('cat_levels');if(eligible.length)levels.maxBasePlus(save,gd,eligible);
+  at('cat_levels');const levelHeld=eligible.length?levels.maxBasePlus(save,gd,eligible):[];
   at('cat_forms');cats.forms(save,gd,eligible,{fourth:false});cats.forms(save,gd,eligible,{fourth:true});
   at('cat_guide');for(const id of eligible){cats.editUnlock(save,gd,id);save.data.catGuideCollected[id]=1;}
   at('cat_talents');const outcome=eligible.length?talents.maxTalents(save,gd,eligible,{composite:true}):null;
   at('cat_rank_sale');save.data.rankUpSaleValue=0x7fffffff;
-  return outcome;
+  if(outcome&&levelHeld.length)outcome.levelHeld=levelHeld;
+  return outcome||(levelHeld.length?Object.assign([],{levelHeld}):outcome);
 }
 
 // edit: {components:{name:bool}, mapCategories:[...]}; now(): seconds, for the managed-item records.

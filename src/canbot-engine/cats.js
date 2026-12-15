@@ -4,7 +4,7 @@
 // Cat edits on a parsed SAVE, under the session settings (settings.js: reset cat data on removal, set the current
 // form, unlock a cat when it is edited). Cats are addressed by id; the
 // per-cat columns of the SAVE are indexed by the cat's position (= its id).
-const fail=(code,message)=>Object.assign(new Error(message),{code});
+const {fail}=require('./checks');
 
 function catIndex(save,id){if(!Number.isSafeInteger(id)||id<0||id>=save.data.catsUnlocked.length)throw fail('INVALID_INPUT',`Cat ID ${id} was not found.`);return id;}
 const setAt=(list,i,v)=>{if(Array.isArray(list)&&i>=0&&i<list.length)list[i]=v;};
@@ -36,6 +36,9 @@ function remove(save,gd,id){
   setDrops(save,gd,id,0);
 }
 const cfg=()=>require('./settings').get();
+// Hidden in every region's cat guide but kept on purpose (owner, 2026-12-11): 673 is neither refused nor cleaned up.
+const KEEP_HIDDEN=new Set([673]);
+const shownCats=book=>new Set([...book.filter(c=>c.displayed).map(c=>c.catId),...KEEP_HIDDEN]);
 const editUnlock=(save,gd,id)=>{if(cfg().unlockOnEdit)unlock(save,gd,id);};
 function setForm(save,gd,id,form){editUnlock(save,gd,id);const i=catIndex(save,id);save.data.catsUnlockedForms[i]=form+1;if(cfg().setCurrentForms)save.data.catsForm[i]=form;}
 function unlockFourth(save,gd,id){const i=catIndex(save,id);if(cfg().setCurrentForms)save.data.catsForm[i]=3;save.data.catsUnlockedForms[i]=3;editUnlock(save,gd,id);setAt(save.data.catsFourthForm,i,2);}
@@ -66,6 +69,10 @@ function applyCatOperation(save,gd,operation,ids){
   if(!OPERATIONS.includes(operation))throw fail('INVALID_INPUT',`Unsupported cat operation: ${operation}`);
   const unique=[...new Set(ids)];if(!unique.length)throw fail('INVALID_INPUT','catIds must contain at least one Cat ID.');
   unique.forEach(id=>catIndex(save,id));
+  // Cats the game's cat guide does not list (unreleased in this region, dummy slots) are never added: the game shows
+  // them as blank slots, for example in the combo catalog. Removing them still works.
+  if(operation==='unlock'||operation==='cat_guide'){const book=gd.pictureBook();if(book){const shown=shownCats(book),ok=unique.filter(id=>shown.has(id));
+    if(!ok.length)throw fail('CAT_NOT_OBTAINABLE','None of the selected cats can be obtained in this game version.');unique.splice(0,unique.length,...ok);}}
   if(operation==='true_form'||operation==='fourth_form'){
     const book=gd.pictureBook(),minimum=operation==='true_form'?3:4;
     const ok=unique.filter(id=>(book?.find(c=>c.catId===id)?.totalForms??0)>=minimum);
@@ -86,4 +93,9 @@ function applyCatOperation(save,gd,operation,ids){
   setRankUpSale(save);
 }
 
-module.exports={applyCatOperation,OPERATIONS,unlock,editUnlock,remove,forms,catGuide};
+// Cats in the SAVE that the cat guide does not list (unreleased in this region, dummy slots): removed, with their
+// forms and levels. Returns how many were removed; 0 when the guide data is missing.
+function removeHidden(save,gd){const book=gd.pictureBook();if(!book)return 0;const shown=shownCats(book);let n=0;
+  save.data.catsUnlocked.forEach((v,id)=>{if(v&&!shown.has(id)){remove(save,gd,id);n++;}});return n;}
+
+module.exports={KEEP_HIDDEN,removeHidden,applyCatOperation,OPERATIONS,unlock,editUnlock,remove,forms,catGuide};

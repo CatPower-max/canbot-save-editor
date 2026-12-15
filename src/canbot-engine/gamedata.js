@@ -119,6 +119,29 @@ class GameData{
   // Gacha item name: an id past the list gives the untranslated key.
   gatyaName(cc,id){const names=this.gatyaItemNames(cc);if(!names)return null;return id<names.length?names[id]:'gatya_item_unknown_name';}
   // Enemyname.tsv (empty lines kept): first cell per line.
+  // 마계편 (Aku Realms) stage names in stage order: resLocal/StageName_DM_<lang>.csv, one line, "＠" ends the list.
+  // Story treasure groups of one real chapter (0-2 EoC, 3-5 ItF, 6-8 CotC). DataLocal/treasureData<0|1|2_n>.csv lists
+  // the group sizes (one number per row), then one row of SAVE treasure slots per group ended by -1;
+  // resLocal/Treasure3_<0|1|2_n>_<lang>.csv names group i on line i. Slots become stage numbers (46 and 47 stay, the
+  // rest are 45-slot). Anything that does not add up gives null.
+  treasureGroups(cc,chapter){
+    if(!Number.isInteger(chapter)||chapter<0||chapter>8)return null;
+    const type=chapter<3?'0':chapter<6?'1':`2_${chapter-6}`;
+    const data=this.csv(`treasureData${type}.csv`)||(chapter>5?this.csv('treasureData2_0.csv'):null);
+    const names=this.csv(`Treasure3_${type}_${this.lang()}.csv`,'resLocal',this.delim(cc))||(chapter>5?this.csv(`Treasure3_2_0_${this.lang()}.csv`,'resLocal',this.delim(cc)):null);
+    if(!data||!names)return null;
+    let n=0;while(n<data.length&&data[n].length===1)n++;
+    if(!n||data.length<n*2||names.length<n)return null;
+    const groups=[];
+    for(let g=0;g<n;g++){
+      const row=data[n+g].map(toInt),end=row.indexOf(-1),slots=end<0?null:row.slice(0,end);
+      if(!slots||!slots.length||slots.length!==toInt(data[g][0])||slots.some(x=>x<0||x>47))return null;
+      const name=String(names[g]?.[0]??'').trim();if(!name)return null;
+      groups.push({id:g,name,stages:[...new Set(slots.map(x=>x===46||x===47?x:45-x))].sort((a,b)=>a-b)});
+    }
+    return groups;
+  }
+  akuStageNames(cc){const rows=this.csv(`StageName_DM_${this.lang()}.csv`,'resLocal',this.delim(cc));if(!rows||!rows.length)return null;const names=[];for(const row of rows)for(const cell of row){const name=String(cell??'').trim();if(name==='＠')return names;if(name)names.push(name);}return names;}
   enemyNames(){const rows=this.csv('Enemyname.tsv','resLocal','	',true);return rows&&rows.map(r=>String(r[0]??''));}
   // Unit_Explanation<id+1>_<lang>.csv: one line per form, the name first.
   catNames(cc,id){const rows=this.csv(`Unit_Explanation${id+1}_${this.lang()}.csv`,'resLocal',this.delim(cc),true);return rows&&rows.map(r=>String(r[0]??''));}

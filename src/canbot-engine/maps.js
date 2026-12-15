@@ -7,7 +7,7 @@
 // event containers: the others do not carry their stage total in this path. Unclearing lowers progress,
 // zeroes the stage and closes later crowns (and the next map when it is the first crown). Zero Legends and the
 // Catclaw dojo do not store those unlock changes.
-const fail=(code,message)=>Object.assign(new Error(message),{code});
+const {fail,integer}=require('./checks');
 const MAPS={
   sol:{kind:'event',type:0,code:'N',base:0},
   event:{kind:'event',type:1,code:'S',base:1000},
@@ -24,7 +24,7 @@ const MAPS={
   dojo_catclaw_championships:{kind:'zero',path:['block140000','dojoChapters'],code:'G',base:37000,noR:true},
 };
 const MAX_CLEAR=9999;
-function integer(v,max,name){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<0||v>max)throw fail('INVALID_INPUT',`${name} must be an integer between 0 and ${max}.`);return v;}
+
 
 // One adapter shape for every layout: maps(), stars(m), stages(m,s), progress/unlock/clear get+set.
 function adapter(save,def){

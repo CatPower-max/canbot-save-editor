@@ -4,8 +4,8 @@
 // Searchable collections (skills, Enigma stages, endless items, storage, rank rewards, enemy guide, medals, missions,
 // talent orbs, scheme items, event tickets): what each offers (catalog) and the edit (apply).
 const {SaveDouble}=require('./binary');
-const fail=(code,message)=>Object.assign(new Error(message),{code});
-function integer(v,max,name='Value'){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<0||v>max)throw fail('INVALID_INPUT',`${name} must be an integer between 0 and ${max}.`);return v;}
+const {fail,integer}=require('./checks');
+
 const MAX={talentOrbs:998,eventTickets:9999};
 const CATEGORY={eventTickets:1,skills:2,battleItems:3,lucky1:8,lucky2:10};
 
@@ -51,7 +51,8 @@ function catalog(save,gd,kind){
     const entries=items.slice(0,count).map((it,i)=>({id:i,baseMax:abilities[i].maxBase,plusMax:abilities[i].maxPlus}));
     return {entries};
   }
-  if(kind==='enigma'){const m=gd.mapNames(save.cc,'H',25000);if(!m)throw unavailable();return {entries:[...m.names.keys()].sort((a,b)=>a-b).map(id=>({id})),actions:['append','replace']};}
+  // current: stages already in the SAVE, so the editor can stop an Add that would pass the 127-stage limit early.
+  if(kind==='enigma'){const m=gd.mapNames(save.cc,'H',25000);if(!m)throw unavailable();return {entries:[...m.names.keys()].sort((a,b)=>a-b).map(id=>({id})),actions:['append','replace'],current:save.data.enigma.stages.items.length,limit:127};}
   if(kind==='endless'){
     if(save.gameVersion<100300)throw fail('COLLECTION_UNSUPPORTED_VERSION','Not stored by this game version.');
     const names=gd.gatyaItemNames(save.cc),items=gd.gatyaByCategory(CATEGORY.battleItems),n=d.battleItems.length;
